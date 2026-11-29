@@ -427,6 +427,7 @@ def run_analysis(analysis_id: str) -> None:
         tamper_cues = 0
         person_frames = 0
         person_without_face_samples = []
+        person_observations = []
         byte_tracker = advanced_vision.new_tracker()
         tracking_engine = person_tracking_label(byte_tracker)
 
@@ -452,6 +453,11 @@ def run_analysis(analysis_id: str) -> None:
             else:
                 tracks = advanced_vision.track_people(byte_tracker, boxes, frame)
             height, width = frame.shape[:2]
+            person_observations.extend(
+                {"time": round(seconds, 3), "trackId": int(track_id),
+                 "bbox": [int(value) for value in box[:4]]}
+                for track_id, box in tracks[:8] if track_id > 0
+            )
 
             # Track terminal presence & shoulder-surfing proximity
             terminal_tracks = [
@@ -630,6 +636,7 @@ def run_analysis(analysis_id: str) -> None:
             "personWithoutFaceSamples": person_without_face_samples,
             "trackingEngine": tracking_engine,
             "peopleSeen": len(latest_time_by_track),
+            "personObservations": person_observations,
             "primaryTerminalTrack": primary_track,
             "candidateCount": len(candidates),
             "embeddingModel": embedding_type,

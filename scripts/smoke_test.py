@@ -119,6 +119,14 @@ def run() -> None:
             assert clip["cameraId"] == "ATM-02" and clip["duration"] >= 7.5
             assert clip["normalized"] is True and clip["previewReady"] is True
             assert clip["playbackCodec"].lower() in {"avc1", "h264"}
+            assert clip["forensics"]["image"]["mode"] == "color"
+            bank_hash = hashlib.sha256(fixture.read_bytes()).hexdigest()
+            footprint = client.post(f"/api/clips/{clip['id']}/footprint-check", headers={"X-CSRF-Token": csrf}, json={"expected_sha256": bank_hash})
+            assert footprint.status_code == 200 and footprint.json()["status"] == "match"
+            mismatch = client.post(f"/api/clips/{clip['id']}/footprint-check", headers={"X-CSRF-Token": csrf}, json={"expected_sha256": "0" * 64})
+            assert mismatch.status_code == 200 and mismatch.json()["status"] == "bank_mismatch"
+            assert "does not prove tampering" in mismatch.json()["meaning"]
+            client.post(f"/api/clips/{clip['id']}/footprint-check", headers={"X-CSRF-Token": csrf}, json={"expected_sha256": bank_hash})
             assert client.get(clip["videoUrl"]).headers["content-type"].startswith("video/mp4")
             assert client.get(clip["videoUrl"]).headers["cache-control"] == "no-store"
             assert clip["sha256"] == hashlib.sha256(fixture.read_bytes()).hexdigest()
@@ -155,6 +163,10 @@ def run() -> None:
             assert analysis_result and analysis_result["status"] == "completed", analysis_result
             assert analysis_result["result"]["sampledFrames"] > 0
             assert analysis_result["result"]["windowStart"] == 0
+            assert analysis_result["imageMode"] == "color"
+            appearance_track = next((item["trackId"] for item in analysis_result["result"].get("personObservations", []) if item["trackId"] > 0), 999)
+            appearance = client.get(f"/api/analyses/{analysis_id}/appearance/{appearance_track}")
+            assert appearance.status_code == 200 and appearance.json()["imageMode"] == "color"
             completed_audit = next(row for row in client.get("/api/audit").json() if row["action"] == "analysis.completed")
             assert f"operator={admin_user['id']}" in completed_audit["note"]
 

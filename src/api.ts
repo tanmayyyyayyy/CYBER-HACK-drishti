@@ -1,4 +1,6 @@
 export type ClipForensics = {
+  image?: { mode?: 'color' | 'grayscale' | 'uncertain'; sampledFrames?: number; coloredFrameRatio?: number | null; method?: string };
+  bankFootprintVerification?: { expectedSha256: string; sourceSha256: string; status: 'match' | 'bank_mismatch' | 'source_changed'; checkedAt: string; meaning: string };
   container?: {
     probed?: boolean;
     formatName?: string;
@@ -110,6 +112,7 @@ export type Analysis = {
   clipId: string;
   clipName: string;
   cameraId?: string;
+  imageMode?: 'color' | 'grayscale' | 'uncertain';
   transactionTime: string;
   transactionRef: string;
   transactionOffsetSeconds?: number | null;
@@ -130,6 +133,7 @@ export type Analysis = {
     personWithoutFaceSamples?: number[];
     trackingEngine?: string;
     peopleSeen?: number;
+    personObservations?: { time: number; trackId: number; bbox: number[] }[];
     primaryTerminalTrack?: number | null;
     candidateCount?: number;
     embeddingModel?: string;
@@ -487,6 +491,8 @@ export const api = {
   }),
   deleteClip: (id: string) => request(`/clips/${id}`, { method: 'DELETE' }),
   integrity: (id: string) => request<{ verified: boolean; sourceMatches: boolean; analysisMatches: boolean; sourceSha256: string; analysisSha256: string; normalized: boolean; checkedAt: string; notice: string }>(`/clips/${id}/integrity`),
+  compareBankFootprint: (id: string, expected_sha256: string) => request<{ clipId: string; expectedSha256: string; sourceSha256: string; status: 'match' | 'bank_mismatch' | 'source_changed'; checkedAt: string; meaning: string }>(`/clips/${id}/footprint-check`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expected_sha256 }) }),
+  appearance: (analysisId: string, trackId: number) => request<{ available: boolean; reason?: string; imageMode?: string; trackId?: number; sourceTimes?: number[]; regions?: { region: string; dominantColor: string; framesObserved: number }[]; method?: string; limitations?: string[] }>(`/analyses/${analysisId}/appearance/${trackId}`),
 };
 
 export const formatDuration = (seconds: number) => {

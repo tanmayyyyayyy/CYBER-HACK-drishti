@@ -133,6 +133,51 @@ def probe_video_container(path: Path) -> dict[str, Any]:
     }
 
 
+def _frame_color_fraction(frame: np.ndarray) -> float:
+    """Fraction of visible pixels with meaningful chroma; grayscale noise is ignored."""
+    if frame is None or frame.size == 0:
+        return 0.0
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    visible = hsv[:, :, 2] >= 24
+    if not np.any(visible):
+        return 0.0
+    return float(np.count_nonzero((hsv[:, :, 1] >= 28) & visible) / np.count_nonzero(visible))
+
+
+def inspect_color_mode(path: Path, max_samples: int = 9) -> dict[str, Any]:
+    """Sample the playable copy and label its chroma as color, grayscale, or uncertain."""
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        return {"mode": "uncertain", "sampledFrames": 0, "coloredFrameRatio": None}
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    step = max(1, total // max_samples) if total > max_samples else 1
+    ratios: list[float] = []
+    try:
+        for index in range(0, max(total, max_samples), step):
+            if len(ratios) >= max_samples:
+                break
+            if total > max_samples:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            ratios.append(_frame_color_fraction(frame))
+    finally:
+        cap.release()
+    if not ratios:
+        mode = "uncertain"
+    else:
+        colored_ratio = sum(value >= 0.015 for value in ratios) / len(ratios)
+        gray_ratio = sum(value < 0.005 for value in ratios) / len(ratios)
+        mode = "color" if colored_ratio >= 0.6 else "grayscale" if gray_ratio >= 0.8 else "uncertain"
+    return {
+        "mode": mode,
+        "sampledFrames": len(ratios),
+        "coloredFrameRatio": round(sum(value >= 0.015 for value in ratios) / len(ratios), 3) if ratios else None,
+        "method": "HSV chroma sampling on the local playback copy; uncertain is used for borderline footage.",
+    }
+
+
 def check_frame_continuity(path: Path, max_samples: int = 48) -> dict[str, Any]:
     """Run a fast local continuity check for abrupt luminance splices or blackouts."""
     cap = cv2.VideoCapture(str(path))

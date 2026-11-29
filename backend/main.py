@@ -42,6 +42,7 @@ from reportlab.platypus import Image as ReportImage, Paragraph, SimpleDocTemplat
 from xml.sax.saxutils import escape
 
 from backend import analysis, auth, blockchain, forensics, geometry_analysis, person_groups, store, streams
+from backend.appearance import analyze_track_colors
 from backend.face_enhancement import enhance, enhance_nearby, quality
 from backend.security import encrypt_snapshot, sign_manifest, verify_manifest
 from security_portal import router as security_portal_router
@@ -329,7 +330,11 @@ def _ingest_local_file(source_file: Path, original_name: str, camera_id: str, co
     analysis_digest = _file_sha256(playable_path)
     probe_data = forensics.probe_video_container(path)
     continuity = forensics.check_frame_continuity(playable_path)
-    forensics_payload = {"container": probe_data, "continuity": continuity}
+    forensics_payload = {
+        "container": probe_data,
+        "continuity": continuity,
+        "image": forensics.inspect_color_mode(playable_path),
+    }
 
     record = {
         "id": clip_id,
@@ -458,6 +463,10 @@ class CaseDossierRequest(BaseModel):
     fraud_type: str = Field(default="ATM Cash-Out / Card Fraud", max_length=80)
     loss_inr: int = Field(default=0, ge=0, le=1_000_000_000)
     notes: str = Field(default="", max_length=500)
+
+
+class BankFootprintRequest(BaseModel):
+    expected_sha256: str = Field(min_length=64, max_length=64, pattern=r"^[a-fA-F0-9]{64}$")
 
 
 PUBLIC_AUTH_PATHS = {"/api/health", "/api/auth/bootstrap", "/api/auth/signup", "/api/auth/login", "/api/openapi.json", "/api/docs"}
@@ -988,6 +997,7 @@ async def upload_clip(request: Request, filename: str, camera_id: str = "ATM-01"
         forensics_payload = {
             "container": await run_in_threadpool(forensics.probe_video_container, path),
             "continuity": await run_in_threadpool(forensics.check_frame_continuity, playable_path),
+            "image": await run_in_threadpool(forensics.inspect_color_mode, playable_path),
         }
         record = {
             "id": clip_id,
@@ -1267,6 +1277,56 @@ def clip_integrity(clip_id: str) -> dict:
     }
 
 
+@app.post("/api/clips/{clip_id}/footprint-check")
+def compare_bank_footprint(clip_id: str, payload: BankFootprintRequest) -> dict:
+    clip = _clip_or_404(clip_id)
+    source_intact = _matches_sha256(Path(clip["source_path"]), clip["sha256"])
+    matches_bank = hmac.compare_digest(payload.expected_sha256.lower(), clip["sha256"].lower())
+    status = "source_changed" if not source_intact else "match" if matches_bank else "bank_mismatch"
+    stamp = now()
+    detail = {
+        "expectedSha256": payload.expected_sha256.lower(),
+        "sourceSha256": clip["sha256"],
+        "status": status,
+        "checkedAt": stamp,
+        "meaning": (
+            "Uploaded source bytes match the bank-provided SHA-256 fingerprint."
+            if status == "match" else
+            "Current source bytes differ from the ingest fingerprint; preserve the file and investigate the change."
+            if status == "source_changed" else
+            "Uploaded source bytes do not match the supplied bank fingerprint. This alone does not prove tampering; a different export or fingerprinting scope may explain the mismatch."
+        ),
+    }
+    with store.connect() as db:
+        forensics_data = store.json_load(clip.get("forensics_json"), {})
+        forensics_data["bankFootprintVerification"] = detail
+        db.execute("UPDATE clips SET forensics_json=? WHERE id=?", (json.dumps(forensics_data), clip_id))
+        store.append_audit(db, "clip.bank_footprint_checked", clip_id,
+                           f"Compared supplied bank SHA-256 with uploaded source bytes: {status}.", stamp)
+        if status != "match":
+            db.execute(
+                "INSERT INTO events VALUES(?,?,?,?,?,?,?,?)",
+                (uuid.uuid4().hex, None, clip_id, "evidence.bank_footprint_mismatch",
+                 "Bank-provided SHA-256 does not match the uploaded source fingerprint; review the discrepancy.",
+                 "warning", stamp, json.dumps({"status": status, "expectedSha256": payload.expected_sha256.lower(), "sourceSha256": clip["sha256"]})),
+            )
+    return {"clipId": clip_id, **detail}
+
+
+@app.get("/api/analyses/{analysis_id}/appearance/{track_id}")
+def track_appearance(analysis_id: str, track_id: int) -> dict:
+    record = get_analysis(analysis_id)
+    if record["status"] != "completed":
+        raise HTTPException(409, "Appearance review is available after the person-frame scan completes.")
+    clip = _clip_or_404(record["clipId"])
+    image_info = store.json_load(clip.get("forensics_json"), {}).get("image", {})
+    if image_info.get("mode") != "color":
+        return {"available": False, "reason": "Color appearance review is disabled unless sampled footage is classified as color.", "imageMode": image_info.get("mode", "uncertain")}
+    observations = record.get("result", {}).get("personObservations", [])
+    result = analyze_track_colors(Path(clip["source_path"]), observations, track_id)
+    return {**result, "imageMode": "color", "clipId": clip["id"], "filename": clip["filename"], "sourceSha256": clip["sha256"]}
+
+
 def _queue_analysis_job(clip: dict, payload: AnalysisRequest) -> dict:
     if analysis_pool is None:
         raise HTTPException(503, "Local analysis worker is not ready. Restart the service and retry.")
@@ -1398,6 +1458,7 @@ def get_analysis(analysis_id: str) -> dict:
         "clipId": row["clip_id"],
         "clipName": clip["filename"],
         "cameraId": clip["camera_id"],
+        "imageMode": store.json_load(clip.get("forensics_json"), {}).get("image", {}).get("mode", "uncertain"),
         "transactionTime": row["transaction_time"],
         "transactionRef": row["transaction_ref"],
         "transactionOffsetSeconds": offset,
@@ -2830,6 +2891,7 @@ def _build_evidence_manifest(analysis_id: str) -> dict:
             "cameraId": clip["camera_id"],
             "sourceSha256": clip["sha256"],
             "analysisSha256": clip["analysis_sha256"],
+            "bankFootprintVerification": store.json_load(clip.get("forensics_json"), {}).get("bankFootprintVerification"),
         },
         "transaction": {
             "timeMode": record["timeMode"],
@@ -3035,6 +3097,9 @@ def _render_evidence_pdf_bytes(analysis_id: str) -> bytes:
         f"{clip.get('codec') or 'codec not supplied'} · {resolution} · {clip.get('fps') or '—'} fps · "
         f"{clock(clip.get('duration'))}"
     )
+    footprint = store.json_load(clip.get("forensics_json"), {}).get("bankFootprintVerification") or {}
+    footprint_status = footprint.get("status", "not checked")
+    source_video += f" · Bank SHA-256 comparison: {footprint_status}"
     transaction_offset = signed["transaction"].get("clipOffsetSeconds")
     if record.get("timeMode") == "absolute":
         alignment = f"Clip start timestamp: {record.get('clipStartTime') or 'Not supplied'}; search window ±{record.get('windowSeconds', 0)} s."
