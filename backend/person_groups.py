@@ -148,6 +148,7 @@ def group_candidates(rows: list[dict]) -> list[dict]:
         other["end"] = max(other["end"], group["end"])
         other["unverified"] = other["unverified"] or group["unverified"]
         other["methods"].update(group["methods"], {"Track fragment similarity assist"})
+        other["matchSimilarities"].extend(group["matchSimilarities"])
         other["matchSimilarities"].append(support)
         if group["bestScore"] > other["bestScore"]:
             other["bestScore"] = group["bestScore"]

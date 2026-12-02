@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 import base64
 import hashlib
 import os
@@ -100,7 +101,11 @@ def run() -> None:
             posture = client.get("/api/security/overview")
             assert posture.status_code == 200, posture.text
             assert posture.json()["database"]["integrity"] == "ok"
-            assert posture.json()["database"]["filePermissions"]["restricted"] is True
+            permissions = posture.json()["database"]["filePermissions"]
+            if os.name == "nt":
+                assert permissions == {"restricted": False, "mode": "Review Windows ACL"}
+            else:
+                assert permissions["restricted"] is True
             assert posture.json()["accounts"]["failedSignins24h"] >= 1
 
             headers = {"Content-Type": "application/octet-stream", "X-CSRF-Token": csrf}
@@ -228,6 +233,14 @@ def run() -> None:
             search = client.post("/api/search", headers={"X-CSRF-Token": csrf}, json={"candidate_id": candidate_ids[0]})
             assert search.status_code == 200 and search.json()["matches"][0]["similarity"] > 99
             assert "not identity verification" in search.json()["notice"]
+            with store.connect() as db:
+                db.execute("UPDATE clips SET sha256=? WHERE id=?", (clip["sha256"], second["id"]))
+            duplicate_search = client.post("/api/search", headers={"X-CSRF-Token": csrf}, json={"candidate_id": candidate_ids[0]})
+            assert duplicate_search.status_code == 200
+            assert any(hit["clipId"] == second["id"] and hit["sameSourceVideo"] for hit in duplicate_search.json()["matches"])
+            assert all(hit["clipId"] != clip["id"] for hit in duplicate_search.json()["matches"])
+            with store.connect() as db:
+                db.execute("UPDATE clips SET sha256=? WHERE id=?", (second["sha256"], second["id"]))
             pdf = client.get(f"/api/evidence/{analysis_id}.pdf")
             assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF"), (pdf.status_code, pdf.text[:500])
             if os.environ.get("DRISHTI_SMOKE_PDF_OUT"):
@@ -422,7 +435,7 @@ def run() -> None:
                 backup_filename = db.execute("SELECT filename FROM security_backups WHERE id=?", (backup.json()["id"],)).fetchone()[0]
             backup_path = store.BACKUPS / backup_filename
             restore_backup(backup_path, "SecureBackupPassphrase2026", restore_target)
-            with sqlite3.connect(restore_target) as checked_restore:
+            with closing(sqlite3.connect(restore_target)) as checked_restore:
                 assert checked_restore.execute("PRAGMA quick_check").fetchone()[0] == "ok"
             assert restore_target.with_name("drishti.sqlite3.pre-restore").read_bytes() == b"prior database placeholder"
             restored_digest = hashlib.sha256(restore_target.read_bytes()).hexdigest()

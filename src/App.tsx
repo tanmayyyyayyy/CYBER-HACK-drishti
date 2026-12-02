@@ -1,3 +1,4 @@
+import Benchmarks from './Benchmarks';
 import ClipVisibilityPanel, { useClipVisibility } from './ClipVisibility';
 import LoginHeadline from './LoginHeadline';
 import Logo from './Logo';
@@ -21,11 +22,12 @@ import {
   LiveEvidenceResponse, LiveEvidenceSubject, LiveIncident, ReportsData, SecurityOverview, StreamDetection, StreamsResponse, WatchlistEntry,
 } from './api';
 
-type Page = 'surveillance' | 'desk' | 'intel' | 'library' | 'search' | 'reports' | 'audit' | 'review' | 'geometry' | 'visibility' | 'accounts' | 'security';
+type Page = 'benchmarks' | 'surveillance' | 'desk' | 'intel' | 'library' | 'search' | 'reports' | 'audit' | 'review' | 'geometry' | 'visibility' | 'accounts' | 'security';
 type Toast = { kind: 'success' | 'error'; message: string } | null;
 type SlotModalTarget = { channelId: string; streamId: string; replaceClipId?: string; mode?: 'file' | 'ipcam' } | null;
 
 const pageCopy: Record<Page, { title: string; subtitle: string }> = {
+  benchmarks: { title: 'Benchmarks', subtitle: 'Model speed and labelled detection results' },
   desk: { title: 'ATM video review', subtitle: 'Review CCTV footage, transaction windows, face frames, and case evidence.' },
   surveillance: { title: 'Real-Time Detection Console (Local Sandbox)', subtitle: 'Optional real-time local/IP-Webcam AI monitor that collects suspicious scene & face DB evidence automatically and alerts on repeat appearances (no live bank CCTV link).' },
   intel: { title: 'Case intel & journey', subtitle: 'Multi-camera suspect reconstruction, live SFace watchlist & courtroom readiness brief.' },
@@ -125,6 +127,7 @@ function Workspace({ user, onSignOut }: { user: AuthUser; onSignOut: () => Promi
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>([]);
   const [selectedAnalysisId, setSelectedAnalysisId] = useState('');
   const [selectedCandidateId, setSelectedCandidateId] = useState('');
+  const [searchReference, setSearchReference] = useState<(Candidate & { clipName: string }) | null>(null);
   const [toast, setToast] = useState<Toast>(null);
   const [clipUpload, setClipUpload] = useState<{ filename: string; percent: number } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -186,8 +189,9 @@ function Workspace({ user, onSignOut }: { user: AuthUser; onSignOut: () => Promi
     setSmallNavOpen(false);
   };
 
-  const openSearch = (candidateId = '') => {
-    setSelectedCandidateId(candidateId);
+  const openSearch = (candidate?: Candidate & { clipName: string }) => {
+    setSearchReference(candidate ?? null);
+    setSelectedCandidateId(candidate?.id ?? '');
     setPage('search');
     setSmallNavOpen(false);
   };
@@ -250,6 +254,7 @@ function Workspace({ user, onSignOut }: { user: AuthUser; onSignOut: () => Promi
         }}>
           <NavItem active={page === 'surveillance'} label={t('Live cameras')} icon={<Radio size={15} />} onClick={() => { setPage('surveillance'); setSmallNavOpen(false); }} />
           <NavItem active={page === 'intel'} label={t('Case history')} icon={<ShieldAlert size={15} />} onClick={() => { setPage('intel'); setSmallNavOpen(false); }} />
+          <NavItem active={page === 'benchmarks'} label={t('Benchmarks')} icon={<Gauge size={15} />} onClick={() => { setPage('benchmarks'); setSmallNavOpen(false); }} />
           <NavItem active={page === 'reports'} label={t('Reports')} icon={<BarChart3 size={15} />} onClick={() => { setPage('reports'); setSmallNavOpen(false); }} />
           <NavItem active={page === 'audit'} label={t('Activity log')} icon={<FileClock size={15} />} onClick={() => { setPage('audit'); setSmallNavOpen(false); }} />
           <NavItem active={page === 'visibility'} label={t('CCTV visibility')} icon={<Eye size={15} />} onClick={() => { setPage('visibility'); setSmallNavOpen(false); }} />
@@ -342,7 +347,7 @@ function Workspace({ user, onSignOut }: { user: AuthUser; onSignOut: () => Promi
               onAddOrChange={(camId, replaceId) => openSlotPicker(camId, replaceId, 'file')}
               onDeleteClip={(clip) => void deleteSlotClip(clip)}
               onReview={openReview}
-              onRefresh={refresh}
+              onRefresh={() => refresh(false)}
               onToast={setToast}
             />
           )}
@@ -366,7 +371,8 @@ function Workspace({ user, onSignOut }: { user: AuthUser; onSignOut: () => Promi
           {page === 'review' && <Review analysisId={selectedAnalysisId} analysisSummary={selectedAnalysis} canAnchor={user.role === 'administrator'} onOpenSearch={openSearch} onToast={setToast} onRefresh={refresh} />}
           {page === 'visibility' && <section className="clip-visibility-page"><ClipVisibilityPanel clips={clips} /></section>}
           {page === 'geometry' && <GeometryResearch analyses={analyses} analysisId={selectedAnalysisId} onSelect={setSelectedAnalysisId} />}
-          {page === 'search' && <SearchWorkspace analyses={analyses} candidateId={selectedCandidateId} onCandidateChange={setSelectedCandidateId} onReview={openReview} />}
+          {page === 'search' && <SearchWorkspace analyses={analyses} candidateId={selectedCandidateId} reference={searchReference} onCandidateChange={setSelectedCandidateId} onReview={openReview} />}
+          {page === 'benchmarks' && <Benchmarks clips={clips} />}
           {page === 'reports' && <Reports data={reportData} analyses={analyses} events={events} />}
           {page === 'audit' && <Audit items={audit} events={events} integrity={auditIntegrity} />}
           {page === 'accounts' && user.role === 'administrator' && <AccessControl currentUser={user} onToast={setToast} />}
@@ -1496,10 +1502,11 @@ function CaseDesk({ clips, cameras, analyses, health, events, onAddOrChange, onD
   };
   const explicitlyRecordedUnverified = savedFingerprint?.status === 'unverified' && !savedFingerprint.bankSha256 && !bankSha256.trim();
 
-  const loadDemo = async () => {
+  const loadDemo = async (judges = false) => {
     setDemoBusy(true);
     try {
-      const demo = await api.loadDemo();
+      const demo = await api.loadDemo(judges);
+      if (!demo.clips.length) throw new Error(t('No sample clips are installed. Add a video to continue.'));
       await onRefresh();
       setClipId(demo.clips[0]?.id || '');
       setBankSha256(demo.clips[0]?.forensics?.bankFingerprint?.bankSha256 || '');
@@ -1510,9 +1517,13 @@ function CaseDesk({ clips, cameras, analyses, health, events, onAddOrChange, onD
       const offsetParts = demo.recommendedClipTime.split(':').map(Number);
       const recommendedOffset = offsetParts.length === 3 ? offsetParts[0] * 3600 + offsetParts[1] * 60 + offsetParts[2] : 0;
       setTime(toDateTimeLocal(new Date(new Date(demo.recommendedClipStart).getTime() + recommendedOffset * 1000)));
-      setReference('TXN-RJP-8841');
-      setCaseRef('FIR-JPR-2026-PS04');
-      onToast({ kind: 'success', message: 'Sample video and time are ready. Click Scan video.' });
+      setQuickScan(true);
+      setWindowSeconds(30);
+      setCustomWindow(false);
+      setJournalRows([]);
+      setReference(judges ? 'DEMO-TXN-001' : 'TXN-RJP-8841');
+      setCaseRef(judges ? 'DEMO-CAMPUS-1161' : 'FIR-JPR-2026-PS04');
+      onToast({ kind: 'success', message: t(judges ? 'Review the clip and acknowledge the missing bank reference.' : 'Sample video and time are ready.') });
     } catch (err) {
       onToast({ kind: 'error', message: err instanceof Error ? err.message : 'Could not load demo dataset.' });
     } finally {
@@ -1578,6 +1589,11 @@ function CaseDesk({ clips, cameras, analyses, health, events, onAddOrChange, onD
 
   return (
     <div className="simple-desk">
+      <section className="panel campus-demo">
+        <div><strong>{t('College Campus ATM demo')}</strong><p>{t('Follow a practice transaction from footage to evidence sheet.')}</p></div>
+        <button type="button" className="button button-primary" disabled={demoBusy} onClick={() => void loadDemo(true)}>{demoBusy ? <LoaderCircle size={16} className="spin" /> : <Play size={16} />}{t('Load judge demo')}</button>
+        {demoBusy && <small role="status">{t('Preparing video. First-time playback conversion can take a few minutes.')}</small>}
+      </section>
       <section className="panel intake-panel evidence-intake">
         <SectionTitle title={t('1. Video and evidence verification')} detail={t('Original footage is preserved; normalized review media is a separate derivative.')} action={<div className="form-row"><button type="button" className="button button-outline button-compact" onClick={() => { const free = cameras.find((camera) => !camera.clips.length); onAddOrChange(free?.id ?? 'ATM-01'); }}><Upload size={14} /> {t('Add video')}</button>{selectedClip?.originalUrl && <a className="button button-outline button-compact" href={selectedClip.originalUrl} download><Download size={14} /> {t('Download original')}</a>}</div>} />
         <div className="select-wrap"><FileVideo2 size={17} /><select id="clip-select" name="clip_id" value={clipId} onChange={(event) => { const nextClip = clips.find((clip) => clip.id === event.target.value); setClipId(event.target.value); setClipStart(''); setTime(''); setBankSha256(nextClip?.forensics?.bankFingerprint?.bankSha256 || ''); setFingerprintDirty(false); setConfirmUnverified(false); }} disabled={!clips.length} aria-label={t('CCTV video')}>
@@ -1623,7 +1639,11 @@ function CaseDesk({ clips, cameras, analyses, health, events, onAddOrChange, onD
               <div className="footage-track"><span className="footage-window" style={{ left: (windowStart / selectedClip.duration * 100) + '%', width: (Math.max(0, (windowEnd - windowStart) / selectedClip.duration * 100)) + '%' }} /><i className="footage-incident" style={{ left: (incidentOffset / selectedClip.duration * 100) + '%' }} /></div>
               <small>Video offset {formatDuration(incidentOffset)} · analysis from {formatDuration(windowStart)} to {formatDuration(windowEnd)}</small>
             </div>}
-            {Number.isFinite(incidentOffset) && selectedClip && !incidentInsideClip && <p className="error-banner" role="alert">{t('The incident timestamp falls outside the uploaded recording. Check the recording start, timezone, and incident time.')}</p>}
+            {selectedClip?.filename.startsWith('Judge demo - ') && <figure className="campus-scene">
+              <video key={selectedClip.id} src={selectedClip.videoUrl} controls muted playsInline preload="metadata" onLoadedMetadata={event => { event.currentTarget.currentTime = 20; }} />
+              <figcaption>{t('Practice clock and journal. Original clip opens at 00:00:20.')}</figcaption>
+            </figure>}
+            {Number.isFinite(incidentOffset) && selectedClip && !incidentInsideClip && <p className="error-banner" role="alert">{formatDuration(Math.abs(incidentOffset < 0 ? incidentOffset : incidentOffset - selectedClip.duration))} {t(incidentOffset < 0 ? 'before the recording starts.' : 'outside the recording end.')} {t('Check both clocks or choose footage covering the bank time.')}</p>}
 
             <details className="desk-scan-options">
               <summary>{t('Scan options')}</summary>
@@ -1859,7 +1879,7 @@ function Library({ clips, cameras, onAddOrChange, onDelete }: {
 }
 
 function Review({ analysisId, analysisSummary, canAnchor, onOpenSearch, onToast, onRefresh }: {
-  analysisId: string; analysisSummary?: Analysis; canAnchor: boolean; onOpenSearch: (candidateId: string) => void; onToast: (toast: Toast) => void; onRefresh: () => void;
+  analysisId: string; analysisSummary?: Analysis; canAnchor: boolean; onOpenSearch: (candidate: Candidate & { clipName: string }) => void; onToast: (toast: Toast) => void; onRefresh: () => void;
 }) {
   const { t } = useLocale();
   const [record, setRecord] = useState<Analysis | null>(null);
@@ -1940,7 +1960,10 @@ function Review({ analysisId, analysisSummary, canAnchor, onOpenSearch, onToast,
     : undefined;
   const bestFirstCandidates = showAllCandidates ? filteredCandidates : shortlist;
   const candidatePageSize = 12;
-  const visibleCandidates = bestFirstCandidates.slice(candidatePage * candidatePageSize, (candidatePage + 1) * candidatePageSize);
+  const lastCandidatePage = Math.max(0, Math.ceil(bestFirstCandidates.length / candidatePageSize) - 1);
+  const displayedCandidatePage = Math.min(candidatePage, lastCandidatePage);
+  const visibleCandidates = bestFirstCandidates.slice(displayedCandidatePage * candidatePageSize, (displayedCandidatePage + 1) * candidatePageSize);
+  useEffect(() => { if (candidatePage > lastCandidatePage) setCandidatePage(lastCandidatePage); }, [candidatePage, lastCandidatePage]);
   useEffect(() => { if (selected) setNote(selected.note || ''); }, [selected?.id]);
 
   const mark = async (status: Candidate['reviewStatus']) => {
@@ -2061,12 +2084,12 @@ function Review({ analysisId, analysisSummary, canAnchor, onOpenSearch, onToast,
             </button>
           </div>
           <div className="candidate-grid">{visibleCandidates.map((candidate, index) => <button className={`candidate-card ${selected?.id === candidate.id ? 'candidate-selected' : ''}`} onClick={() => setSelectedId(candidate.id)} key={candidate.id}>
-          <div className="candidate-image-wrap"><img src={candidate.imageUrl} alt={`Face candidate at ${candidate.timeLabel}`} /><span className="candidate-rank">{String(index + 1 + candidatePage * candidatePageSize).padStart(2, '0')}</span><span className={`quality-badge ${candidate.score >= 75 ? 'quality-high' : candidate.score >= 50 ? 'quality-mid' : 'quality-low'}`}>{Math.round(candidate.score)}<small> / 100</small></span></div>
+          <div className="candidate-image-wrap"><img src={candidate.imageUrl} alt={`Face candidate at ${candidate.timeLabel}`} /><span className="candidate-rank">{String(index + 1 + displayedCandidatePage * candidatePageSize).padStart(2, '0')}</span><span className={`quality-badge ${candidate.score >= 75 ? 'quality-high' : candidate.score >= 50 ? 'quality-mid' : 'quality-low'}`}>{Math.round(candidate.score)}<small> / 100</small></span></div>
           <div className="candidate-card-meta"><strong>{candidate.timeLabel}</strong><span>TRACK {String(candidate.trackId).padStart(2, '0')}</span></div>
           <div className="candidate-mini-metrics"><i style={{ width: `${candidate.score}%` }} /></div>
           {candidate.flags.length > 0 && <div className="candidate-flags">{candidate.flags.slice(0, 2).map((flag) => <span key={flag}>{flag}</span>)}</div>}
         </button>)}</div>
-          {bestFirstCandidates.length > candidatePageSize && <div className="candidate-pagination"><span>Showing {candidatePage * candidatePageSize + 1}–{Math.min((candidatePage + 1) * candidatePageSize, bestFirstCandidates.length)} of {bestFirstCandidates.length}</span><button type="button" className="button button-outline button-compact" disabled={candidatePage === 0} onClick={() => setCandidatePage((page) => Math.max(0, page - 1))}>Previous</button><button type="button" className="button button-outline button-compact" disabled={(candidatePage + 1) * candidatePageSize >= bestFirstCandidates.length} onClick={() => setCandidatePage((page) => page + 1)}>Next</button></div>}
+          {bestFirstCandidates.length > candidatePageSize && <div className="candidate-pagination"><span>Showing {displayedCandidatePage * candidatePageSize + 1}–{Math.min((displayedCandidatePage + 1) * candidatePageSize, bestFirstCandidates.length)} of {bestFirstCandidates.length}</span><button type="button" className="button button-outline button-compact" disabled={displayedCandidatePage === 0} onClick={() => setCandidatePage(Math.max(0, displayedCandidatePage - 1))}>Previous</button><button type="button" className="button button-outline button-compact" disabled={displayedCandidatePage >= lastCandidatePage} onClick={() => setCandidatePage(displayedCandidatePage + 1)}>Next</button></div>}
         </> : record?.status === 'completed' ? <>
           <div className="no-candidates"><div className="no-candidate-icon"><ScanFace size={24} /></div><h3>{t('No usable facial image available')}</h3><p>{t('Face extraction did not produce a reviewable face image. The original source footage remains available below; no facial image will be represented as evidence.')}</p><div className="no-candidate-meta"><span>{record.result.sampledFrames || 0} frames sampled</span><span>{record.result.peopleSeen || 0} person tracks</span></div></div>
           <section className="alternative-visual-review"><h3>{t('Visual evidence review')}</h3>
@@ -2100,7 +2123,7 @@ function Review({ analysisId, analysisSummary, canAnchor, onOpenSearch, onToast,
             )}
             <div className="selected-image"><img style={{ filter: `brightness(${brightness}%) contrast(${contrast}%)` }} src={selected.imageUrl} alt="Selected original face crop" /><span className="selected-score">{Math.round(selected.score)}<small> QUALITY</small></span></div>
             <button className="text-button frame-link" onClick={() => inspectSourceAt(selected.time)}><Play size={14} /> {t('Find this time in clip')} <span>{selected.timeLabel}</span></button>
-            <button className="button button-search" disabled={selected.searchEligible === false} title={selected.searchEligible === false ? "Choose a clear face crop with an SFace descriptor." : undefined} onClick={() => onOpenSearch(selected.id)}><Search size={16} /> {t('Search SFace embeddings')} <ArrowRight size={16} /></button>
+            <button className="button button-search" disabled={selected.searchEligible === false} title={selected.searchEligible === false ? "Choose a clear face crop with an SFace descriptor." : undefined} onClick={() => onOpenSearch({ ...selected, clipName: record?.clipName ?? '' })}><Search size={16} /> {t('Search SFace embeddings')} <ArrowRight size={16} /></button>
             <details className="quality-details">
               <summary>How this frame was scored <ChevronDown size={15} /></summary>
               <QualityBars metrics={selected.metrics} />
@@ -2224,14 +2247,19 @@ function QualityBars({ metrics }: { metrics: Candidate['metrics'] }) {
   return <div className="quality-breakdown"><div className="quality-heading"><strong>{t('Frame quality signals')}</strong><span>0–100</span></div>{rows.map(([label, value]) => <div className="quality-row" key={label}><span>{t(label)}</span><div><i style={{ width: `${value}%` }} /></div><strong>{value}</strong></div>)}</div>;
 }
 
-function SearchWorkspace({ analyses, candidateId, onCandidateChange, onReview }: {
-  analyses: Analysis[]; candidateId: string; onCandidateChange: (id: string) => void; onReview: (id: string) => void;
+function SearchWorkspace({ analyses, candidateId, reference, onCandidateChange, onReview }: {
+  analyses: Analysis[]; candidateId: string; reference: (Candidate & { clipName: string }) | null;
+  onCandidateChange: (id: string) => void; onReview: (id: string) => void;
 }) {
-  const [matches, setMatches] = useState<(Candidate & { similarity: number; filename: string })[]>([]);
+  const [matches, setMatches] = useState<(Candidate & { similarity: number; filename: string; sameSourceVideo?: boolean })[]>([]);
   const [notice, setNotice] = useState('');
   const [threshold, setThreshold] = useState(52);
   const [busy, setBusy] = useState(false);
-  const candidates = useMemo(() => analyses.flatMap((analysis) => analysis.candidates.filter((candidate) => candidate.searchEligible !== false).map((candidate) => ({ ...candidate, clipName: analysis.clipName }))), [analyses]);
+  const candidates = useMemo(() => {
+    const recent = analyses.flatMap((analysis) => analysis.candidates.filter((candidate) => candidate.searchEligible !== false).map((candidate) => ({ ...candidate, clipName: analysis.clipName })));
+    return reference?.searchEligible !== false && reference && !recent.some((candidate) => candidate.id === reference.id)
+      ? [reference, ...recent] : recent;
+  }, [analyses, reference]);
   const selected = candidates.find((candidate) => candidate.id === candidateId);
 
   useEffect(() => { setMatches([]); setNotice(''); }, [candidateId]);
@@ -2248,6 +2276,7 @@ function SearchWorkspace({ analyses, candidateId, onCandidateChange, onReview }:
     <section className="panel search-source-panel"><SectionTitle title="Choose a face frame" detail="Select a reviewed candidate as the SFace embedding reference." />
       <label className="field-label" htmlFor="candidate-source">Reference candidate</label>
       <div className="select-wrap"><ScanFace size={17} /><select id="candidate-source" name="candidate_id" value={candidateId} onChange={(event) => onCandidateChange(event.target.value)}><option value="">Select candidate…</option>{candidates.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.clipName} · {candidate.timeLabel} · Track {String(candidate.trackId).padStart(2, '0')} · score {Math.round(candidate.score)}</option>)}</select><ChevronDown size={16} /></div>
+      {candidateId && !selected && <p role="alert" className="search-notice">This face frame is no longer available for search. Choose another reference frame.</p>}
       {selected && <div className="search-reference"><img src={selected.imageUrl} alt="Search reference candidate" /><div><strong>{selected.clipName}</strong><span>{selected.timeLabel} · Track {selected.trackId}</span><b>Frame quality {Math.round(selected.score)}/100</b></div></div>}
       <label className="field-group" htmlFor="similarity-threshold">
         <span className="field-label">Minimum similarity score</span>
@@ -2261,13 +2290,13 @@ function SearchWorkspace({ analyses, candidateId, onCandidateChange, onReview }:
           <option value={90}>90% · Highest similarity</option>
         </select>
       </label>
-      <div className="search-method"><Fingerprint size={18} /><div><strong>Local SFace 128-D embedding search</strong><span>Compares deep facial embeddings from uploaded workspace clips only. No Aadhaar or external criminal databases.</span></div></div>
+      <div className="search-method"><Fingerprint size={18} /><div><strong>Local SFace 128-D embedding search</strong><span>Compares saved face embeddings from scanned videos. Scan each new upload first. Same-source copies are labelled.</span></div></div>
       <button className="button button-primary search-submit" disabled={!selected || busy} onClick={() => void search()}>{busy ? <LoaderCircle size={17} className="spin" /> : <Search size={17} />}{busy ? 'Searching embeddings…' : 'Search other clips'}<ArrowRight size={17} /></button>
     </section>
 
     <section className="panel search-results-panel"><SectionTitle title="Similar candidates" detail={matches.length ? `${matches.length} results from other clips` : 'Search results appear here'} action={matches.length > 0 ? <span className="sorted-indicator">BEST MATCH FIRST</span> : undefined} />
       {notice && <div className="search-notice"><AlertCircle size={15} />{notice}</div>}
-      {matches.length ? <div className="match-list">{matches.map((match) => <article className="match-row" key={match.id}><img src={match.imageUrl} alt="Similar candidate frame" /><div className="match-main"><strong>{match.filename}</strong><span>{match.timeLabel} · Track {match.trackId} · Frame quality {Math.round(match.score)}</span><div className="match-flags">{match.flags.map((flag) => <small key={flag}>{flag}</small>)}</div></div><div className="similarity-score"><strong>{Math.round(match.similarity)}%</strong><span>similarity score</span></div><button className="button button-outline button-compact" onClick={() => onReview(match.analysisId)}>Review clip <ChevronRight size={15} /></button></article>)}</div> : <div className="search-empty"><div className="search-empty-icon"><Search size={24} /></div><h3>{busy ? 'Searching local clips' : candidateId ? 'No matches found' : 'Choose a reference candidate'}</h3><p>{busy ? 'Comparing 128-D embeddings across other clips in this local workspace.' : candidateId ? 'No eligible face crossed the threshold. Try a clearer reference or another recording.' : 'Run an analysis and choose a candidate frame to compare it across other uploaded clips.'}</p></div>}
+      {matches.length ? <div className="match-list">{matches.map((match) => <article className="match-row" key={match.id}><img src={match.imageUrl} alt="Similar candidate frame" /><div className="match-main"><strong>{match.filename}</strong>{match.sameSourceVideo && <small>Same source video · duplicate upload</small>}<span>{match.timeLabel} · Track {match.trackId} · Frame quality {Math.round(match.score)}</span><div className="match-flags">{match.flags.map((flag) => <small key={flag}>{flag}</small>)}</div></div><div className="similarity-score"><strong>{Math.round(match.similarity)}%</strong><span>similarity score</span></div><button className="button button-outline button-compact" onClick={() => onReview(match.analysisId)}>Review clip <ChevronRight size={15} /></button></article>)}</div> : <div className="search-empty"><div className="search-empty-icon"><Search size={24} /></div><h3>{busy ? 'Searching local clips' : candidateId ? 'No matches found' : 'Choose a reference candidate'}</h3><p>{busy ? 'Comparing 128-D embeddings across other clips in this local workspace.' : candidateId ? 'No eligible face crossed the threshold. Try a clearer reference or another recording.' : 'Run an analysis and choose a candidate frame to compare it across other uploaded clips.'}</p></div>}
     </section>
   </div>;
 }

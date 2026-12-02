@@ -9,6 +9,33 @@ from backend.person_groups import group_candidates
 
 
 class PersonGroupTests(unittest.TestCase):
+    def test_fragment_merge_keeps_prior_similarity_observations(self):
+        first = np.zeros(128, dtype=np.float32)
+        first[0] = 1
+        second = np.zeros(128, dtype=np.float32)
+        second[:2] = (0.82, np.sqrt(1 - 0.82**2))
+        weak_match = np.zeros(128, dtype=np.float32)
+        weak_match[:2] = (0.296, np.sqrt(1 - 0.296**2))
+
+        def row(candidate_id, time, track, vector, flags=()):
+            return {
+                "id": candidate_id, "clip_id": "clip-a", "frame_seconds": time,
+                "track_id": track, "score": 70,
+                "descriptor_json": json.dumps(vector.tolist()),
+                "flags_json": json.dumps(list(flags)),
+            }
+
+        rows = [row(f"a-{time}", time, 1, first) for time in (1, 2, 3)]
+        rows.append(row("a-similarity", 4, 0, first))
+        rows.append(row("b-weak", 5, 2, second, ("low face confidence",)))
+        rows.extend(row(f"b-{time}", time, 2, second) for time in (6, 7, 8))
+        rows.append(row("b-similarity", 9, 0, weak_match))
+
+        groups = group_candidates(rows)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0]["candidateIds"]), len(rows))
+        self.assertLess(groups[0]["minimumSFaceSimilarity"], 0.82)
+
     def test_tracks_and_sface_similarity_group_candidate_frames_conservatively(self):
         same = np.zeros(128, dtype=np.float32)
         same[0] = 1

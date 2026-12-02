@@ -22,6 +22,14 @@ SIGNING_KEY_PATH = DATA / "signing.key"
 AUDIT_ACTOR: contextvars.ContextVar[str] = contextvars.ContextVar("drishti_audit_actor", default="")
 
 
+class VaultConnection(sqlite3.Connection):
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
+
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
     UPLOADS.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -33,7 +41,7 @@ def connect() -> sqlite3.Connection:
             directory.chmod(0o700)
         except OSError:
             pass
-    db = sqlite3.connect(DB_PATH, timeout=20)
+    db = sqlite3.connect(DB_PATH, timeout=20, factory=VaultConnection)
     try:
         DB_PATH.chmod(0o600)
     except OSError:

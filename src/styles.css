@@ -1367,3 +1367,8 @@ button, input, select, textarea { font: inherit; }
 @media (max-width: 720px) {
   .atm-settings-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.campus-demo { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding:1rem; flex-wrap:wrap; }
+.campus-demo p, .campus-scene figcaption { margin:.25rem 0 0; font-size:.875rem; }
+.campus-scene { margin:.5rem 0; }
+.campus-scene video { display:block; width:100%; max-height:19rem; background:#111; }

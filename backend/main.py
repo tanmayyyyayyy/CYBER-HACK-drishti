@@ -11,11 +11,13 @@ from importlib.util import find_spec
 import json
 import mimetypes
 import os
+import platform
 import re
 import shutil
 import socket
 import sqlite3
 import subprocess
+import threading
 import tempfile
 import time
 import uuid
@@ -43,7 +45,7 @@ from reportlab.platypus import Image as ReportImage, Paragraph, SimpleDocTemplat
 from xml.sax.saxutils import escape
 
 from backend.face_visibility import visibility_jobs
-from backend import analysis, auth, blockchain, forensics, geometry_analysis, person_groups, store, streams
+from backend import analysis, advanced_vision, auth, benchmarks, blockchain, forensics, geometry_analysis, person_groups, store, streams
 from backend.face_enhancement import enhance, enhance_nearby, quality
 from backend.security import encrypt_snapshot, sign_manifest, verify_manifest
 from security_portal import router as security_portal_router
@@ -63,6 +65,7 @@ def startup() -> None:
     global analysis_pool
     cv2.setNumThreads(2)
     store.init_db()
+    benchmarks.init()
     analysis_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="drishti-analysis")
     with store.connect() as db:
         interrupted = db.execute("SELECT id FROM analyses WHERE status IN ('queued','running')").fetchall()
@@ -631,6 +634,8 @@ def auth_update_user(user_id: str, payload: AccountStatusRequest, request: Reque
 
 
 def _safe_mode(path: Path) -> dict:
+    if os.name == "nt":
+        return {"restricted": False, "mode": "Review Windows ACL"}
     try:
         mode = path.stat().st_mode & 0o777
         return {"restricted": mode & 0o077 == 0, "mode": f"{mode:04o}"}
@@ -1394,7 +1399,9 @@ def _queue_analysis_job(clip: dict, payload: AnalysisRequest) -> dict:
     fingerprint = store.json_load(clip.get("forensics_json"), {}).get("bankFingerprint")
     if fingerprint and fingerprint.get("status") == "mismatch":
         raise HTTPException(409, "Bank fingerprint mismatch: resolve the discrepancy before analysis.")
-    if not fingerprint or fingerprint.get("status") == "unverified":
+    fingerprint_status = fingerprint.get("status") if fingerprint else "missing"
+    unverified_acknowledged = fingerprint_status in {"missing", "unverified"} and payload.allow_unverified
+    if fingerprint_status in {"missing", "unverified"}:
         if not payload.allow_unverified:
             raise HTTPException(409, "Bank fingerprint is unverified. Record the result and explicitly acknowledge before analysis.")
     if fingerprint and fingerprint.get("status") == "match" and (
@@ -1430,6 +1437,12 @@ def _queue_analysis_job(clip: dict, payload: AnalysisRequest) -> dict:
              "quick" if payload.quick_scan else "detailed"),
         ).fetchone()
         if existing:
+            if unverified_acknowledged:
+                store.append_audit(
+                    db, "analysis.unverified_acknowledged", existing["id"],
+                    f"analysis={existing['id']}; fingerprintStatus={fingerprint_status}; unverifiedAcknowledged=true",
+                    stamp,
+                )
             return {"id": existing["id"], "status": existing["status"], "clipId": clip["id"],
                     "transactionTime": payload.transaction_time}
         db.execute(
@@ -1458,7 +1471,9 @@ def _queue_analysis_job(clip: dict, payload: AnalysisRequest) -> dict:
             job_id,
             f"Queued analysis of {clip['filename']} ({clip['camera_id']}) within ±{payload.window_seconds}s of {payload.transaction_time}. "
             f"Time mode: {payload.time_mode}. Case: {payload.case_ref.strip() or 'unassigned'}. "
-            f"Transaction: {payload.transaction_ref.strip() or 'unassigned'}.",
+            f"Transaction: {payload.transaction_ref.strip() or 'unassigned'}. "
+            f"analysis={job_id}; fingerprintStatus={fingerprint_status}; "
+            f"unverifiedAcknowledged={str(unverified_acknowledged).lower()}.",
             stamp,
         )
     analysis_context = contextvars.copy_context()
@@ -1856,9 +1871,9 @@ def search_candidate(payload: SearchRequest) -> dict:
         rows = db.execute(
             """SELECT c.*, clips.filename, clips.sha256 AS source_hash
                FROM candidates c JOIN clips ON clips.id=c.clip_id
-               WHERE c.clip_id != ? AND (? = '' OR clips.sha256 != ?)
+               WHERE c.clip_id != ?
                  AND c.review_status != 'rejected' ORDER BY c.score DESC""",
-            (query["clip_id"], source_hash, source_hash),
+            (query["clip_id"],),
         ).fetchall()
     matches = []
     seen = set()
@@ -1866,7 +1881,7 @@ def search_candidate(payload: SearchRequest) -> dict:
         candidate = dict(row)
         if not _searchable_face(candidate):
             continue
-        key = (candidate["source_hash"] or candidate["clip_id"],
+        key = (candidate["clip_id"],
                candidate["frame_seconds"], candidate["descriptor_json"])
         if key in seen:
             continue
@@ -1874,7 +1889,9 @@ def search_candidate(payload: SearchRequest) -> dict:
         vector = store.json_load(candidate["descriptor_json"], [])
         score = analysis.descriptor_similarity(target, vector)
         if score is not None and score >= payload.threshold:
-            matches.append({**_public_candidate(candidate), "similarity": round(score * 100, 1), "filename": candidate["filename"]})
+            matches.append({**_public_candidate(candidate), "similarity": round(score * 100, 1),
+                            "filename": candidate["filename"],
+                            "sameSourceVideo": bool(source_hash and candidate["source_hash"] == source_hash)})
     matches.sort(key=lambda item: item["similarity"], reverse=True)
     method = "SFace 128-D face embedding cosine similarity" if len(target) == 128 else "Unavailable identity embedding"
     with store.connect() as db:
@@ -1889,7 +1906,8 @@ def search_candidate(payload: SearchRequest) -> dict:
         "queryCandidateId": query["id"],
         "embeddingType": "sface_128d" if len(target) == 128 else "unavailable",
         "matches": matches[: payload.limit],
-        "notice": f"{method}. Results are review candidates only — not identity verification or guilt confirmation.",
+        "notice": f"{method}. Search uses saved scan embeddings; scan new uploads first. "
+                  "Same-source copies are labelled. Results require officer review, not identity verification.",
     }
 
 
@@ -2083,6 +2101,88 @@ def match_transaction_journal(payload: JournalMatchRequest) -> dict:
         "queuedAnalyses": queued_ids,
         "rows": matched_rows[:100],
     }
+
+
+judge_demo_lock = threading.Lock()
+JUDGE_DEMO_FILENAME = "BOM_1161_COLLEGE_CAMPUS_JAL_P_1161_COLLEGE_CAMPUS_MH_{679DF741-00A9-0004-BFF7-4F.mp4"
+JUDGE_DEMO_SHA256 = "72962af472fe94a4e18b1dfac39d281d6c0afc59845d1c372906e6f5d80929f9"
+
+
+@app.post("/api/demo/judges")
+def load_judge_demo() -> dict:
+    """Load the local College Campus clip with an explicitly simulated bank journal."""
+    source = store.ROOT / "big_data" / "PS04_demo_data" / "raw_videos" / "videos2" / JUDGE_DEMO_FILENAME
+    if not source.is_file():
+        raise HTTPException(404, f"College Campus demo video missing. Place {source.name} in big_data/PS04_demo_data/raw_videos/videos2.")
+    if not _matches_sha256(source, JUDGE_DEMO_SHA256):
+        raise HTTPException(409, "The demo file differs from the configured College Campus sample.")
+    name = "Judge demo - " + source.name
+    with judge_demo_lock:
+        clip = next((item for item in list_clips() if item["filename"] == name and item["sha256"] == JUDGE_DEMO_SHA256), None)
+        if clip is None:
+            clip = _ingest_local_file(source, name, "ATM-01")
+        if not clip["forensics"].get("bankFingerprint"):
+            clip["forensics"] = verify_bank_fingerprint(clip["id"], BankFingerprintRequest(sha256=""))
+    return {
+        "clips": [clip], "recommendedClipStart": "2026-11-07T13:07:44",
+        "recommendedClipTime": "00:00:20",
+        "sampleJournalCsv": "timestamp,txn_ref,atm_id,status\n2026-11-07T13:08:04,DEMO-TXN-001,ATM-01,DISPUTED",
+        "notice": "Practice transaction ready. Review the clip and acknowledge the missing bank reference.",
+    }
+
+
+class BenchmarkRequest(BaseModel):
+    clip_id: str
+    sample_count: int = Field(default=8, ge=1, le=30)
+    annotations: list[dict] | None = Field(default=None, min_length=1, max_length=30)
+
+
+@app.get("/api/benchmarks")
+def benchmark_history() -> list[dict]:
+    return benchmarks.list_runs()
+
+
+@app.post("/api/benchmarks", status_code=202)
+def start_benchmark(payload: BenchmarkRequest, request: Request) -> dict:
+    clip = _clip_or_404(payload.clip_id)
+    if not _matches_sha256(Path(clip["source_path"]), clip["sha256"]) or not _matches_sha256(Path(clip["path"]), clip["analysis_sha256"]):
+        raise HTTPException(409, "Video integrity check failed.")
+    samples = payload.annotations
+    if samples is not None:
+        try:
+            for sample in samples:
+                if isinstance(sample.get("time"), bool) or not isinstance(sample.get("time"), (int,float)) or not 0 <= sample["time"] < clip["duration"]:
+                    raise ValueError("Every frame needs a time within the clip, in seconds.")
+                if not any(name in sample for name in ("person", "face")):
+                    raise ValueError("Add person or face boxes to every labelled frame. Use [] for a negative frame.")
+                for name in ("person", "face"):
+                    boxes = sample.get(name, [])
+                    if not isinstance(boxes, list) or len(boxes) > 100:
+                        raise ValueError("Provide at most 100 boxes per frame.")
+                    for box in boxes:
+                        if not isinstance(box, list) or len(box) != 4 or not all(isinstance(v,(int,float)) and not isinstance(v,bool) and 0 <= v <= 1 for v in box) or not (box[0]<box[2] and box[1]<box[3]):
+                            raise ValueError("Boxes must be [left,top,right,bottom], normalized between 0 and 1.")
+            for name in ("person", "face"):
+                if any(name in sample for sample in samples) and not all(name in sample for sample in samples):
+                    raise ValueError("Label the same model types on every frame.")
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+    else:
+        samples = [{"time": clip["duration"]*(i+.5)/payload.sample_count} for i in range(payload.sample_count)]
+    if analysis_pool is None:
+        raise HTTPException(503, "Analysis worker is unavailable.")
+    result = {"id": uuid.uuid4().hex, "createdAt": now(), "status": "queued", "clipName": clip["filename"],
+              "sourceSha256": clip["sha256"], "analysisSha256": clip["analysis_sha256"],
+              "models": analysis.model_status(), "hardware": {"cpu": platform.processor(), "os": platform.platform()},
+              "video": {"width": clip["width"], "height": clip["height"], "duration": clip["duration"], "fps": clip["fps"]},
+              "sampleCount": len(samples), "completedFrames": 0, "annotations": samples if payload.annotations else None}
+    result["weights"] = {path.name: _file_sha256(path) for path in (analysis.PERSON_MODEL, analysis.SCRFD_MODEL if analysis.SCRFD_MODEL.is_file() else analysis.FACE_MODEL, analysis.SFACE_MODEL, advanced_vision.POSE_WEIGHTS, forensics._SR_MODEL_PATH) if path.is_file()}
+    benchmarks.save(result)
+    actor = request.state.session["user"]["id"]
+    with store.connect() as db:
+        store.append_audit(db, "benchmark.queued", result["id"], f"Clip {clip['id']}; {len(samples)} frames")
+    analysis_pool.submit(benchmarks.run, result.copy(), clip, samples, actor)
+    return result
 
 
 @app.post("/api/demo/load")

@@ -484,7 +484,9 @@ export const api = {
   setStreamSource: (streamId: string, source: string) => request<StreamsResponse>(`/streams/${streamId}/source`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source }) }),
   streamDetections: () => request<StreamDetection[]>('/streams/detections'),
   captureStream: (streamId: string) => request<Clip>(`/streams/${streamId}/capture`, { method: 'POST' }),
-  loadDemo: () => request<{ clips: Clip[]; recommendedClipStart: string; recommendedClipTime: string; sampleJournalCsv: string; notice: string }>('/demo/load', { method: 'POST' }),
+  benchmarks: () => request<BenchmarkRun[]>('/benchmarks'),
+  startBenchmark: (clip_id: string, sample_count: number, annotations: unknown) => request<BenchmarkRun>('/benchmarks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clip_id, sample_count, annotations }) }),
+  loadDemo: (judges = false) => request<{ clips: Clip[]; recommendedClipStart: string; recommendedClipTime: string; sampleJournalCsv: string; notice: string }>(judges ? '/demo/judges' : '/demo/load', { method: 'POST' }),
   matchJournal: (payload: { clip_id: string; clip_start_time: string; csv_text: string; window_seconds: number; auto_queue: boolean }) =>
     request<{ clipId: string; clipFilename: string; totalRows: number; inClipCount: number; queuedAnalyses: string[]; rows: JournalRow[] }>('/journal/match', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
@@ -539,3 +541,5 @@ export const formatDuration = (seconds: number) => {
 };
 
 export const formatBytes = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+
+export type BenchmarkRun = { id: string; createdAt: string; status: string; clipName: string; completedFrames: number; sampleCount: number; error?: string; methodology?: string; rows?: { model: string; meanMs: number; p95Ms: number; inferenceFPS: number; detections: number; accuracy: { precision: number | null; recall: number | null; f1: number | null; tp: number; fp: number; fn: number } | null }[] };

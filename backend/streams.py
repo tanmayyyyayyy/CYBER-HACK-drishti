@@ -51,7 +51,9 @@ def _dispatch_security_bridge(payload: dict[str, Any]) -> None:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=1.5):
+            with urllib.request.urlopen(req, timeout=1.5) as response:
+                # Drain the acknowledgement before closing to avoid a TCP reset on Windows.
+                response.read()
                 return
         except (urllib.error.URLError, TimeoutError, OSError):
             try:

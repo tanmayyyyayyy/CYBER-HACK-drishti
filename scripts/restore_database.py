@@ -42,7 +42,8 @@ def restore_backup(source: Path, passphrase: str, target: Path | None = None) ->
             temp.write(plaintext)
             temp.flush()
             os.fsync(temp.fileno())
-        with sqlite3.connect(temp_name) as validation:
+        from contextlib import closing
+        with closing(sqlite3.connect(temp_name)) as validation:
             check = validation.execute("PRAGMA quick_check").fetchone()[0]
             if check != "ok":
                 raise ValueError("Decrypted SQLite database did not pass quick_check.")

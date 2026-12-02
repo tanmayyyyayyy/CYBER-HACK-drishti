@@ -147,6 +147,7 @@ export function compareReviewFrames(a: Candidate, b: Candidate) {
 export function SelectedBestPicture({ frame }: { frame: Candidate }) {
   const [stage, setStage] = useState<'choose' | 'extracted' | 'enhanced'>('choose');
   const enhancedUrl = `${frame.enhancedUrl}?single_frame=true`;
+  const canEnhance = !frame.flags.some((flag) => enhancementFlags.has(flag));
   if (frame.reviewStatus === 'rejected') return null;
   return <section className="track-face-picture" aria-label="Best picture">
     <h3>Best picture for this group</h3>
@@ -159,15 +160,15 @@ export function SelectedBestPicture({ frame }: { frame: Candidate }) {
           <img src={frame.imageUrl} alt="Original best picture from the shortlist" />
           <figcaption>Original best picture · {frame.timeLabel}</figcaption>
         </figure>
-        {stage === 'enhanced' && <figure>
+        {stage === 'enhanced' && canEnhance && <figure>
           <img src={enhancedUrl} alt="Enhanced version of the same best picture" />
           <figcaption>Enhanced best picture · review only</figcaption>
         </figure>}
       </div>
       <a className="button button-outline button-compact" href={frame.imageUrl} download="drishti-best-original.jpg">Download original crop</a>{' '}
-      {stage === 'extracted' ? <button type="button" className="button button-primary" onClick={() => setStage('enhanced')}>
+      {stage === 'extracted' && canEnhance ? <button type="button" className="button button-primary" onClick={() => setStage('enhanced')}>
         Enhance best picture
-      </button> : <a className="button button-outline button-compact" href={enhancedUrl} download="drishti-best-enhanced.jpg">Download enhanced picture</a>}
+      </button> : stage === 'enhanced' && canEnhance ? <a className="button button-outline button-compact" href={enhancedUrl} download="drishti-best-enhanced.jpg">Download enhanced picture</a> : null}
       {frame.flags.some((flag) => enhancementFlags.has(flag) || flag === 'green line artifact') && <p>Limited source detail. Check the original crop when reviewing the enhancement.</p>}
     </>}
   </section>;

@@ -523,7 +523,7 @@ def run_analysis(analysis_id: str) -> None:
 
             if tracks:
                 person_frames += 1
-            if not tracks:
+            if not tracks and not detection_boundary:
                 tracks = [(0, (0, 0, width, height, 1.0))]
             found = []
             for track_id, (x1, y1, x2, y2, person_conf) in tracks:
